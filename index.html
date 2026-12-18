@@ -1,0 +1,1980 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PATCH (Partitioning & Annotation of Tissue via Clustering & Histology) — H&E Tissue Region Segmenter (Original Image Edition)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'ui-sans-serif', 'system-ui', 'sans-serif'] },
+          colors: {
+            slate: {
+              850: '#151e2e',
+              925: '#0b1120',
+              950: '#070b14'
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'Inter', ui-sans-serif, system-ui, sans-serif;
+      background-color: #070b14;
+      color: #e2e8f0;
+      overflow: hidden;
+      user-select: none;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0b1120; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #475569; }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 5px;
+      background: #1e293b;
+      border-radius: 9999px;
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 9999px;
+      background: #22d3ee;
+      border: 2px solid #0f172a;
+      cursor: pointer;
+      box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.2);
+      transition: transform 0.1s ease;
+    }
+    input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.15); }
+
+    .checkerboard {
+      background-color: #090d16;
+      background-image:
+        linear-gradient(45deg, #111827 25%, transparent 25%),
+        linear-gradient(-45deg, #111827 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #111827 75%),
+        linear-gradient(-45deg, transparent 75%, #111827 75%);
+      background-size: 20px 20px;
+      background-position: 0 0, 0 10px, 10px -10px, -10px 0px;
+    }
+
+    input[type="color"] {
+      -webkit-appearance: none;
+      border: none;
+      padding: 0;
+      background: none;
+      cursor: pointer;
+    }
+    input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+    input[type="color"]::-webkit-color-swatch {
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      border-radius: 6px;
+    }
+
+    /* Hardware-accelerated canvas stage */
+    #canvasStage {
+      position: absolute;
+      top: 0;
+      left: 0;
+      transform-origin: 0 0;
+      will-change: transform;
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.75);
+    }
+    #origCanvas, #maskCanvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      display: block;
+      image-rendering: auto;
+    }
+    #maskCanvas {
+      pointer-events: none;
+      image-rendering: pixelated;
+    }
+
+    /* Circular brush cursor preview */
+    #brushCursor {
+      position: fixed;
+      pointer-events: none;
+      border: 1.5px solid #22d3ee;
+      border-radius: 9999px;
+      transform: translate(-50%, -50%);
+      z-index: 40;
+      display: none;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.75), inset 0 0 0 1px rgba(0, 0, 0, 0.35);
+    }
+
+    /* Split view vertical divider */
+    #splitDivider {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: #22d3ee;
+      box-shadow: 0 0 10px rgba(34, 211, 238, 0.7);
+      z-index: 25;
+      cursor: ew-resize;
+      display: none;
+    }
+    #splitHandle {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 28px;
+      height: 28px;
+      border-radius: 9999px;
+      background: #0f172a;
+      border: 2px solid #22d3ee;
+      color: #22d3ee;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.6);
+    }
+
+    @keyframes pulse-soft {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.55; }
+    }
+    .animate-pulse-soft { animation: pulse-soft 1.4s ease-in-out infinite; }
+  </style>
+</head>
+<body class="h-screen w-screen flex flex-col">
+
+  <!-- Circular Brush Cursor -->
+  <div id="brushCursor"></div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- Custom Confirm Modal (no alert/confirm) -->
+  <div id="confirmModal" class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-xl shadow-2xl max-w-sm w-full p-5">
+      <h3 id="confirmTitle" class="text-base font-semibold text-white mb-2">Confirm Action</h3>
+      <p id="confirmMessage" class="text-sm text-slate-300 mb-5">Are you sure?</p>
+      <div class="flex justify-end gap-2">
+        <button id="confirmCancel" class="px-3.5 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 transition">Cancel</button>
+        <button id="confirmOk" class="px-3.5 py-2 rounded-lg text-xs font-medium bg-rose-600 hover:bg-rose-500 text-white transition">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Top Bar -->
+  <header class="h-14 bg-slate-925 border-b border-slate-800 px-3 sm:px-4 flex items-center justify-between gap-2 shrink-0 z-30">
+    <!-- Brand -->
+    <div class="flex items-center gap-2.5 min-w-0">
+      <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-500 via-indigo-500 to-fuchsia-500 flex items-center justify-center shadow-lg shadow-cyan-500/20 shrink-0">
+        <svg class="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 3v18M3 12h18" stroke-opacity="0.6" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+      </div>
+      <div class="hidden sm:block truncate">
+        <h1 class="text-sm font-semibold text-white leading-tight tracking-tight">PATCH <span class="text-cyan-400"> (Partitioning & Annotation of Tissue via Clustering & Histology)</span></h1>
+        <p class="text-[10px] text-slate-400 leading-tight">Original Image Edition &bull; Native Resolution</p>
+      </div>
+    </div>
+
+    <!-- Center Actions -->
+    <div class="flex items-center gap-1.5 sm:gap-2 overflow-x-auto py-1">
+      <input type="file" id="fileInput" accept="image/jpeg,image/jpg,image/png,image/webp" class="hidden" />
+      <button id="uploadBtn" class="px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-white flex items-center gap-1.5 transition shrink-0">
+        <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0-12l-4 4m4-4l4 4" />
+        </svg>
+        <span class="hidden md:inline">Load Image (JPG/PNG)</span>
+        <span class="md:hidden">Load</span>
+      </button>
+
+      <button id="sampleBtn" class="px-2.5 sm:px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-xs font-medium text-indigo-200 flex items-center gap-1.5 transition shrink-0">
+        <svg class="w-3.5 h-3.5 text-indigo-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
+        </svg>
+        <span class="hidden lg:inline">Load Sample H&amp;E</span>
+        <span class="lg:hidden">Sample</span>
+      </button>
+
+      <span id="resBadge" class="hidden md:inline-flex items-center px-2 py-1 rounded-md bg-slate-900 border border-slate-800 text-[11px] font-medium text-slate-300 tabular-nums shrink-0">
+        No image
+      </span>
+
+      <div class="h-5 w-px bg-slate-800 mx-0.5 hidden sm:block"></div>
+
+      <!-- Zoom Controls -->
+      <div class="hidden sm:flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 shrink-0">
+        <button id="zoomOutBtn" class="p-1 hover:bg-slate-800 rounded text-slate-300" title="Zoom Out">
+          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" d="M5 12h14"/></svg>
+        </button>
+        <button id="zoom100Btn" class="px-1.5 py-0.5 hover:bg-slate-800 rounded text-[11px] font-medium text-slate-300 tabular-nums" title="Actual Size (100%)">100%</button>
+        <button id="zoomFitBtn" class="px-1.5 py-0.5 hover:bg-slate-800 rounded text-[11px] font-medium text-cyan-400" title="Fit to Viewport">Fit</button>
+        <button id="zoomInBtn" class="p-1 hover:bg-slate-800 rounded text-slate-300" title="Zoom In">
+          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </div>
+
+      <!-- Undo / Redo -->
+      <div class="flex items-center gap-1 shrink-0">
+        <button id="undoBtn" disabled class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-700 text-slate-200 transition" title="Undo (Ctrl+Z)">
+          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 10h10a5 5 0 015 5v2M3 10l4-4M3 10l4 4" />
+          </svg>
+        </button>
+        <button id="redoBtn" disabled class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-700 text-slate-200 transition" title="Redo (Ctrl+Y)">
+          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M21 10H11a5 5 0 00-5 5v2M21 10l-4-4M21 10l4 4" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Export Menu -->
+    <div class="relative shrink-0">
+      <button id="exportMenuBtn" class="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-cyan-500/20 transition">
+        <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 12V4m0 8l-4-4m4 4l4-4" />
+        </svg>
+        <span>Export</span>
+        <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+      </button>
+      <div id="exportDropdown" class="hidden absolute right-0 mt-2 w-64 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1.5 z-50">
+        <button id="exportCompositeBtn" class="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-slate-800 flex items-center gap-2.5 transition">
+          <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
+          <div>
+            <div class="font-medium text-white">Masked Composite (PNG)</div>
+            <div class="text-[10px] text-slate-400">Native original + overlay at opacity</div>
+          </div>
+        </button>
+        <button id="exportMaskTransparentBtn" class="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-slate-800 flex items-center gap-2.5 transition">
+          <span class="w-2 h-2 rounded-full bg-indigo-400"></span>
+          <div>
+            <div class="font-medium text-white">Label Mask — Transparent (PNG)</div>
+            <div class="text-[10px] text-slate-400">Colored regions only, native res</div>
+          </div>
+        </button>
+        <button id="exportMaskBlackBtn" class="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-slate-800 flex items-center gap-2.5 transition">
+          <span class="w-2 h-2 rounded-full bg-slate-400"></span>
+          <div>
+            <div class="font-medium text-white">Label Mask — Black BG (PNG)</div>
+            <div class="text-[10px] text-slate-400">Solid black background for Python/HPC</div>
+          </div>
+        </button>
+        <div class="my-1 border-t border-slate-800"></div>
+        <button id="exportCsvBtn" class="w-full px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-slate-800 flex items-center gap-2.5 transition">
+          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+          <div>
+            <div class="font-medium text-white">Region Summary (CSV)</div>
+            <div class="text-[10px] text-slate-400">ID, Name, Hex, px, % Total, % Tissue</div>
+          </div>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <div class="flex-1 flex flex-col lg:flex-row overflow-hidden min-h-0">
+
+    <!-- Compact Left Toolbar -->
+    <aside class="w-full lg:w-16 bg-slate-925 border-b lg:border-b-0 lg:border-r border-slate-800 p-2 flex lg:flex-col items-center gap-2 shrink-0 z-20">
+      <button data-tool="brush" class="tool-btn w-11 h-11 rounded-xl border flex flex-col items-center justify-center gap-0.5 transition bg-slate-800 border-cyan-500 text-cyan-300 shadow-inner" title="Brush (B)">
+        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M9.53 16.122a3 3 0 00-5.78 1.128 2.25 2.25 0 01-2.4 2.245 4.5 4.5 0 008.4-2.245c0-.399-.078-.78-.22-1.128zm0 0a15.998 15.998 0 003.388-1.62m-5.043-.025a15.994 15.994 0 011.622-3.395m3.42 3.42a15.995 15.995 0 004.764-4.648l3.876-5.814a1.151 1.151 0 00-1.597-1.597L14.146 6.32a15.996 15.996 0 00-4.649 4.763m3.42 3.42a6.776 6.776 0 00-3.42-3.42" />
+        </svg>
+        <span class="text-[9px] font-semibold">Brush</span>
+      </button>
+
+      <button data-tool="eraser" class="tool-btn w-11 h-11 rounded-xl border flex flex-col items-center justify-center gap-0.5 transition bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800 hover:text-slate-200" title="Eraser (E)">
+        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-6 6-4-4 6-6 4 4zM5 17l4-4 4 4-4 4H5v-4z" />
+        </svg>
+        <span class="text-[9px] font-semibold">Erase</span>
+      </button>
+
+      <button data-tool="fill" class="tool-btn w-11 h-11 rounded-xl border flex flex-col items-center justify-center gap-0.5 transition bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800 hover:text-slate-200" title="Magic Fill (G)">
+        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z" />
+        </svg>
+        <span class="text-[9px] font-semibold">Fill</span>
+      </button>
+
+      <button data-tool="pan" class="tool-btn w-11 h-11 rounded-xl border flex flex-col items-center justify-center gap-0.5 transition bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800 hover:text-slate-200" title="Pan (H or Space+drag)">
+        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M7 11.5V14m0-2.5v-6a1.5 1.5 0 113 0m-3 6a1.5 1.5 0 00-3 0v2a7.5 7.5 0 0015 0v-5a1.5 1.5 0 00-3 0m-6-3V11m0-5.5v-1a1.5 1.5 0 013 0v1m0 0V11m0-5.5a1.5 1.5 0 013 0v3m0 0V11" />
+        </svg>
+        <span class="text-[9px] font-semibold">Pan</span>
+      </button>
+
+      <div class="hidden lg:block w-8 h-px bg-slate-800 my-1"></div>
+
+      <!-- Compact Brush Size readout on desktop -->
+      <div class="hidden lg:flex flex-col items-center gap-1 mt-auto pb-1 text-center">
+        <span class="text-[9px] uppercase tracking-wider text-slate-500 font-semibold">Size</span>
+        <span id="leftBrushSize" class="text-[11px] font-semibold text-cyan-400 tabular-nums">24px</span>
+        <span class="text-[9px] text-slate-600">[ / ]</span>
+      </div>
+    </aside>
+
+    <!-- Central Interactive Canvas Viewport -->
+    <main id="viewport" class="flex-1 relative checkerboard overflow-hidden min-h-[300px]">
+      <!-- Drag & Drop Overlay -->
+      <div id="dropOverlay" class="hidden absolute inset-4 rounded-2xl border-2 border-dashed border-cyan-400 bg-slate-950/85 backdrop-blur-sm z-40 flex-col items-center justify-center gap-3 pointer-events-none">
+        <svg class="w-12 h-12 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 4v12m0-12l-4 4m4-4l4 4" />
+        </svg>
+        <p class="text-base font-semibold text-white">Drop JPG, PNG, or WebP H&amp;E image</p>
+        <p class="text-xs text-slate-400">Preserved at full native resolution</p>
+      </div>
+
+      <!-- Empty State Prompt (shown only before any image loads) -->
+      <div id="emptyState" class="absolute inset-0 flex flex-col items-center justify-center p-6 text-center z-10">
+        <div class="max-w-md w-full bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-4">
+          <div class="w-12 h-12 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 flex items-center justify-center mx-auto">
+            <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+            </svg>
+          </div>
+          <div>
+            <h2 class="text-base font-semibold text-white">Load an H&amp;E Tissue Image</h2>
+            <p class="text-xs text-slate-400 mt-1">Drag &amp; drop a local JPG/PNG/WebP here, or click below. Your exact original image is preserved at full native resolution.</p>
+          </div>
+          <div class="flex flex-col sm:flex-row gap-2 justify-center">
+            <button id="emptyUploadBtn" class="px-4 py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold transition">
+              Upload JPG / PNG
+            </button>
+            <button id="emptySampleBtn" class="px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium transition">
+              Load Sample H&amp;E Slide
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Synchronized Hardware-Accelerated Canvas Stage -->
+      <div id="canvasStage" class="hidden">
+        <canvas id="origCanvas"></canvas>
+        <canvas id="maskCanvas"></canvas>
+      </div>
+
+      <!-- Draggable Split View Divider -->
+      <div id="splitDivider">
+        <div id="splitHandle" title="Drag to compare Original (left) vs Masked (right)">
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8 9l-3 3 3 3M16 9l3 3-3 3" />
+          </svg>
+        </div>
+        <span class="absolute top-3 right-3 px-2 py-0.5 rounded bg-slate-950/85 border border-slate-700 text-[10px] font-semibold text-white whitespace-nowrap pointer-events-none">Original</span>
+        <span class="absolute top-3 left-3 px-2 py-0.5 rounded bg-cyan-950/85 border border-cyan-500/50 text-[10px] font-semibold text-cyan-200 whitespace-nowrap pointer-events-none">Masked</span>
+      </div>
+
+      <!-- Processing Overlay -->
+      <div id="loadingOverlay" class="hidden absolute inset-0 bg-slate-950/65 backdrop-blur-[2px] z-30 flex-col items-center justify-center gap-2">
+        <div class="w-8 h-8 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin"></div>
+        <span id="loadingText" class="text-xs font-medium text-cyan-200 animate-pulse-soft">Processing...</span>
+      </div>
+
+      <!-- Bottom Floating Original Image Visibility Controls Bar -->
+      <div class="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 z-20 pointer-events-none">
+        <!-- Visibility Controls -->
+        <div class="pointer-events-auto bg-slate-900/92 backdrop-blur-md border border-slate-700/80 rounded-xl px-3 py-1.5 flex items-center gap-3 shadow-xl">
+          <div class="flex items-center gap-2">
+            <span class="text-[11px] font-medium text-slate-300 whitespace-nowrap">Opacity</span>
+            <input id="opacitySlider" type="range" min="0" max="100" step="1" value="45" class="w-20 sm:w-24" />
+            <span id="opacityVal" class="text-[11px] font-semibold text-cyan-400 w-8 tabular-nums">45%</span>
+          </div>
+
+          <div class="h-4 w-px bg-slate-700"></div>
+
+          <button id="toggleMaskBtn" class="px-2 py-1 rounded-md bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 text-[11px] font-medium hover:bg-cyan-500/30 transition whitespace-nowrap" title="Show/Hide Mask (M)">
+            Mask: ON
+          </button>
+
+          <button id="peekOriginalBtn" class="px-2 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-200 text-[11px] font-medium hover:bg-slate-700 transition whitespace-nowrap" title="Hold to Peek Original (O or \)">
+            Peek Original
+          </button>
+
+          <button id="splitViewBtn" class="px-2 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-200 text-[11px] font-medium hover:bg-slate-700 transition whitespace-nowrap" title="Toggle Split View comparison">
+            Split View
+          </button>
+        </div>
+
+        <!-- Coordinate & Hover Status -->
+        <div class="pointer-events-auto bg-slate-900/92 backdrop-blur-md border border-slate-700/80 rounded-xl px-3 py-1.5 text-[11px] text-slate-300 flex items-center gap-2.5 shadow-xl">
+          <span id="zoomReadout" class="tabular-nums text-slate-400 font-medium">100%</span>
+          <span class="h-3 w-px bg-slate-700"></span>
+          <span id="cursorCoordLabel" class="tabular-nums text-slate-400">X: –, Y: –</span>
+          <span class="h-3 w-px bg-slate-700 hidden sm:inline"></span>
+          <span id="hoverGroupLabel" class="hidden sm:flex items-center gap-1.5 font-medium text-slate-200">
+            <span class="w-2 h-2 rounded-full bg-slate-600"></span>
+            <span>Unlabelled</span>
+          </span>
+        </div>
+      </div>
+    </main>
+
+    <!-- Right Inspector Sidebar (3 Tabs) -->
+    <aside class="w-full lg:w-80 bg-slate-925 border-t lg:border-t-0 lg:border-l border-slate-800 flex flex-col shrink-0 max-h-80 lg:max-h-full z-20">
+      <!-- 3-Tab Header -->
+      <div class="grid grid-cols-3 border-b border-slate-800 p-1.5 gap-1 bg-slate-950/60 shrink-0">
+        <button data-tab="groups" class="inspector-tab py-1.5 px-1 rounded-lg text-[11px] font-semibold transition bg-slate-800 text-cyan-300 border border-slate-700">
+          Groups &amp; Paint
+        </button>
+        <button data-tab="finetune" class="inspector-tab py-1.5 px-1 rounded-lg text-[11px] font-semibold transition text-slate-400 hover:text-slate-200 border border-transparent">
+          Finetune Manual
+        </button>
+        <button data-tab="autoseg" class="inspector-tab py-1.5 px-1 rounded-lg text-[11px] font-semibold transition text-slate-400 hover:text-slate-200 border border-transparent">
+          Auto-Seg
+        </button>
+      </div>
+
+      <!-- TAB 1: Groups & Paint -->
+      <div id="tabPanelGroups" class="flex-1 flex flex-col min-h-0 overflow-hidden">
+        <div class="p-3 border-b border-slate-800 space-y-2.5 shrink-0">
+          <div class="space-y-1">
+            <div class="flex justify-between text-[11px]">
+              <label for="brushSizeSlider" class="text-slate-300 font-medium">Brush / Eraser Size</label>
+              <span id="brushSizeVal" class="text-cyan-400 font-semibold tabular-nums">24 px</span>
+            </div>
+            <input id="brushSizeSlider" type="range" min="1" max="200" step="1" value="24" class="w-full" />
+            <p class="text-[10px] text-slate-500">Hard circular mask (100% solid in label buffer; shaded by overlay opacity).</p>
+          </div>
+          <div class="space-y-1">
+            <div class="flex justify-between text-[11px]">
+              <label for="fillTolSlider" class="text-slate-300 font-medium">Magic Fill Color Tolerance</label>
+              <span id="fillTolVal" class="text-cyan-400 font-semibold tabular-nums">20</span>
+            </div>
+            <input id="fillTolSlider" type="range" min="4" max="80" step="1" value="20" class="w-full" />
+          </div>
+        </div>
+
+        <div class="px-3 pt-2.5 pb-1 flex items-center justify-between shrink-0">
+          <span class="text-[10px] uppercase tracking-wider font-semibold text-slate-400">Groups</span>
+          <div class="flex items-center gap-2">
+            <button id="toggleAllVisBtn" class="text-[10px] text-cyan-400 hover:text-cyan-300 font-medium">Toggle All</button>
+            <button id="clearAllMasksBtn" class="text-[10px] text-rose-400 hover:text-rose-300 font-medium">Clear All</button>
+          </div>
+        </div>
+
+        <div id="groupList" class="flex-1 overflow-y-auto px-3 pb-3 space-y-2"></div>
+
+        <div class="p-3 border-t border-slate-800 shrink-0 space-y-2">
+          <button id="addGroupBtn" class="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-100 flex items-center justify-center gap-1.5 transition">
+            <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+            </svg>
+            Add Group
+          </button>
+        </div>
+      </div>
+
+      <!-- TAB 2: Finetune Manual (Seeded Auto-Seg) -->
+      <div id="tabPanelFinetune" class="hidden flex-1 overflow-y-auto p-3.5 space-y-3.5">
+        <div class="p-2.5 rounded-lg bg-indigo-950/35 border border-indigo-500/25 text-[11px] text-indigo-200/90 leading-relaxed">
+          Your manually painted brush strokes act as training seeds sampled directly from the original image's CIELAB + local texture features.
+        </div>
+
+        <div class="space-y-1.5">
+          <label class="text-[11px] font-semibold text-slate-300">Refinement Mode</label>
+          <label class="flex items-start gap-2 p-2.5 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer hover:border-slate-700 transition">
+            <input type="radio" name="finetuneMode" value="expand" checked class="mt-0.5 accent-cyan-500" />
+            <div>
+              <div class="text-xs font-medium text-white">Expand &amp; Refine</div>
+              <div class="text-[10px] text-slate-400">Expand manual seeds into matching unlabelled tissue.</div>
+            </div>
+          </label>
+          <label class="flex items-start gap-2 p-2.5 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer hover:border-slate-700 transition">
+            <input type="radio" name="finetuneMode" value="snap" class="mt-0.5 accent-cyan-500" />
+            <div>
+              <div class="text-xs font-medium text-white">Boundary Snap</div>
+              <div class="text-[10px] text-slate-400">Tighten rough borders to align with true histological edges.</div>
+            </div>
+          </label>
+        </div>
+
+        <div id="ftScopeWrap" class="space-y-1.5">
+          <label class="text-[11px] font-semibold text-slate-300">Expansion Scope</label>
+          <select id="ftScopeSelect" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500">
+            <option value="local">Local Margin around strokes</option>
+            <option value="whole">Whole Slide (all unlabelled tissue)</option>
+          </select>
+        </div>
+
+        <div id="ftRadiusWrap" class="space-y-1">
+          <div class="flex justify-between text-[11px]">
+            <label for="ftRadiusSlider" class="text-slate-300 font-medium">Margin / Band Radius</label>
+            <span id="ftRadiusVal" class="text-fuchsia-400 font-semibold tabular-nums">24 px</span>
+          </div>
+          <input id="ftRadiusSlider" type="range" min="4" max="120" step="2" value="24" class="w-full" />
+        </div>
+
+        <div class="space-y-1">
+          <div class="flex justify-between text-[11px]">
+            <label for="ftStrictSlider" class="text-slate-300 font-medium">Confidence / Strictness</label>
+            <span id="ftStrictVal" class="text-fuchsia-400 font-semibold tabular-nums">55%</span>
+          </div>
+          <input id="ftStrictSlider" type="range" min="10" max="100" step="5" value="55" class="w-full" />
+          <div class="flex justify-between text-[10px] text-slate-500">
+            <span>Loose match</span>
+            <span>Strict match</span>
+          </div>
+        </div>
+
+        <div class="space-y-2 pt-2 border-t border-slate-800/80">
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-xs text-slate-300 font-medium">Exclude White Background</span>
+            <input id="ftBgToggle" type="checkbox" checked class="w-4 h-4 rounded accent-cyan-500 cursor-pointer" />
+          </label>
+          <div class="space-y-1">
+            <div class="flex justify-between text-[11px]">
+              <span class="text-slate-400">Brightness Threshold</span>
+              <span id="ftBgVal" class="text-slate-300 font-medium tabular-nums">228</span>
+            </div>
+            <input id="ftBgSlider" type="range" min="180" max="252" step="1" value="228" class="w-full" />
+          </div>
+        </div>
+
+        <button id="runFinetuneBtn" class="w-full py-2.5 px-3 rounded-lg bg-gradient-to-r from-fuchsia-500 to-cyan-500 hover:from-fuchsia-400 hover:to-cyan-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-2 shadow-lg shadow-fuchsia-500/15 transition">
+          Run Seeded Finetune
+        </button>
+
+        <div id="ftStatusBox" class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800 text-[11px] text-slate-400 space-y-1">
+          <div class="font-semibold text-slate-300">Status Readout</div>
+          <div id="ftStatusText">Paint seeds into 1 or more groups, then run Finetune.</div>
+        </div>
+      </div>
+
+      <!-- TAB 3: Auto-Seg Whole Image (K-Means++) -->
+      <div id="tabPanelAutoseg" class="hidden flex-1 overflow-y-auto p-3.5 space-y-3.5">
+        <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800 text-[11px] text-slate-300 leading-relaxed">
+          Full-image K-means++ clustering in CIELAB + local texture space. Your original image stays completely untouched underneath.
+        </div>
+
+        <div class="space-y-1">
+          <div class="flex justify-between text-xs">
+            <label for="kSlider" class="text-slate-300 font-medium">Sensitivity / Groups (K)</label>
+            <span id="kValue" class="text-cyan-400 font-semibold tabular-nums">5 groups</span>
+          </div>
+          <input id="kSlider" type="range" min="2" max="12" step="1" value="5" class="w-full" />
+          <div class="flex justify-between text-[10px] text-slate-500">
+            <span>Coarse (2)</span>
+            <span>Fine-grain (12)</span>
+          </div>
+        </div>
+
+        <div class="space-y-1">
+          <div class="flex justify-between text-xs">
+            <label for="textureSlider" class="text-slate-300 font-medium">Color vs Texture Weight</label>
+            <span id="textureValue" class="text-cyan-400 font-semibold tabular-nums">25% Tex</span>
+          </div>
+          <input id="textureSlider" type="range" min="0" max="100" step="5" value="25" class="w-full" />
+        </div>
+
+        <div class="space-y-1">
+          <div class="flex justify-between text-xs">
+            <label for="smoothSlider" class="text-slate-300 font-medium">Spatial Smoothing Passes</label>
+            <span id="smoothValue" class="text-cyan-400 font-semibold tabular-nums">2 passes</span>
+          </div>
+          <input id="smoothSlider" type="range" min="0" max="5" step="1" value="2" class="w-full" />
+        </div>
+
+        <div class="space-y-2 pt-2 border-t border-slate-800/80">
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-xs text-slate-300 font-medium">Exclude White Background</span>
+            <input id="bgToggle" type="checkbox" checked class="w-4 h-4 rounded accent-cyan-500 cursor-pointer" />
+          </label>
+          <div class="space-y-1">
+            <div class="flex justify-between text-[11px]">
+              <span class="text-slate-400">White Threshold</span>
+              <span id="bgThreshVal" class="text-slate-300 font-medium tabular-nums">228</span>
+            </div>
+            <input id="bgThreshSlider" type="range" min="180" max="252" step="1" value="228" class="w-full" />
+          </div>
+        </div>
+
+        <button id="runSegBtn" class="w-full py-2.5 px-3 rounded-lg bg-gradient-to-r from-cyan-500 to-indigo-500 hover:from-cyan-400 hover:to-indigo-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/15 transition">
+          Run Auto-Seg
+        </button>
+
+        <div class="p-2.5 rounded-lg bg-slate-950/80 border border-slate-800/90 text-[10px] text-slate-500 leading-relaxed">
+          <strong class="text-slate-400">HPC / Large WSI Note:</strong> Feature extraction and clustering run on a cleanly decoupled typed-array grid (<code class="text-slate-400">ImageLoader → FeatureExtractor → SegmentationEngine → MaskRenderer</code>) so it can later swap in a tiled TIFF/OME-TIFF backend (e.g. OpenSlide / Vips) without changing the UI.
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    // =========================================================================
+    // PATCH (Partitioning & Annotation of Tissue via Clustering & Histology) — Cleanly Separated Pipeline Architecture
+    //   1. ImageLoader        (loads native JPG/PNG/WebP onto origCanvas)
+    //   2. FeatureExtractor   (computes CIELAB + local texture on analysis grid)
+    //   3. SegmentationEngine (K-means++ auto-seg, seeded finetune, magic fill)
+    //   4. MaskRenderer       (synchronized maskCanvas overlay & split view)
+    // =========================================================================
+
+    const PALETTE = [
+      '#06b6d4', '#f59e0b', '#10b981', '#f43f5e',
+      '#a855f7', '#3b82f6', '#ec4899', '#84cc16',
+      '#f97316', '#14b8a6', '#eab308', '#8b5cf6'
+    ];
+
+    const state = {
+      hasImage: false,
+      fileName: 'he_slide',
+      // Native full resolution of the uploaded original image
+      width: 0,
+      height: 0,
+      // Working analysis/feature grid (equal to native if <= 1024px, else scaled for snappy compute)
+      gridW: 0,
+      gridH: 0,
+      scaleX: 1,
+      scaleY: 1,
+      // Native label buffer (Uint8Array: 0 = unlabelled, 1..255 = group id)
+      labels: null,
+      // Precomputed feature caches on working analysis grid
+      labGrid: null,      // Float32Array (gridW * gridH * 3)
+      texGrid: null,      // Float32Array (gridW * gridH) normalized 0..100
+      origRgbGrid: null,  // Uint8ClampedArray (gridW * gridH * 4)
+      // Groups (id starts at 1 so 0 is always unlabelled)
+      groups: [],
+      activeGroupId: 1,
+      // View & overlay state
+      opacity: 0.45,
+      maskVisible: true,
+      peekingOriginal: false,
+      splitView: false,
+      splitRatio: 0.5,
+      // Interaction state
+      tool: 'brush', // 'brush' | 'eraser' | 'fill' | 'pan'
+      brushSize: 24,
+      fillTolerance: 20,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      isDragging: false,
+      isDraggingSplit: false,
+      spaceDown: false,
+      dragStartX: 0,
+      dragStartY: 0,
+      lastImgX: null,
+      lastImgY: null,
+      // Undo / Redo history (stores Uint8Array snapshots)
+      history: [],
+      historyIndex: -1,
+      maxHistory: 18
+    };
+
+    const dom = {
+      viewport: document.getElementById('viewport'),
+      stage: document.getElementById('canvasStage'),
+      origCanvas: document.getElementById('origCanvas'),
+      maskCanvas: document.getElementById('maskCanvas'),
+      emptyState: document.getElementById('emptyState'),
+      dropOverlay: document.getElementById('dropOverlay'),
+      splitDivider: document.getElementById('splitDivider'),
+      loadingOverlay: document.getElementById('loadingOverlay'),
+      loadingText: document.getElementById('loadingText'),
+      fileInput: document.getElementById('fileInput'),
+      uploadBtn: document.getElementById('uploadBtn'),
+      emptyUploadBtn: document.getElementById('emptyUploadBtn'),
+      sampleBtn: document.getElementById('sampleBtn'),
+      emptySampleBtn: document.getElementById('emptySampleBtn'),
+      resBadge: document.getElementById('resBadge'),
+      zoomOutBtn: document.getElementById('zoomOutBtn'),
+      zoom100Btn: document.getElementById('zoom100Btn'),
+      zoomFitBtn: document.getElementById('zoomFitBtn'),
+      zoomInBtn: document.getElementById('zoomInBtn'),
+      zoomReadout: document.getElementById('zoomReadout'),
+      undoBtn: document.getElementById('undoBtn'),
+      redoBtn: document.getElementById('redoBtn'),
+      exportMenuBtn: document.getElementById('exportMenuBtn'),
+      exportDropdown: document.getElementById('exportDropdown'),
+      exportCompositeBtn: document.getElementById('exportCompositeBtn'),
+      exportMaskTransparentBtn: document.getElementById('exportMaskTransparentBtn'),
+      exportMaskBlackBtn: document.getElementById('exportMaskBlackBtn'),
+      exportCsvBtn: document.getElementById('exportCsvBtn'),
+      opacitySlider: document.getElementById('opacitySlider'),
+      opacityVal: document.getElementById('opacityVal'),
+      toggleMaskBtn: document.getElementById('toggleMaskBtn'),
+      peekOriginalBtn: document.getElementById('peekOriginalBtn'),
+      splitViewBtn: document.getElementById('splitViewBtn'),
+      cursorCoordLabel: document.getElementById('cursorCoordLabel'),
+      hoverGroupLabel: document.getElementById('hoverGroupLabel'),
+      brushCursor: document.getElementById('brushCursor'),
+      leftBrushSize: document.getElementById('leftBrushSize'),
+      brushSizeSlider: document.getElementById('brushSizeSlider'),
+      brushSizeVal: document.getElementById('brushSizeVal'),
+      fillTolSlider: document.getElementById('fillTolSlider'),
+      fillTolVal: document.getElementById('fillTolVal'),
+      groupList: document.getElementById('groupList'),
+      toggleAllVisBtn: document.getElementById('toggleAllVisBtn'),
+      clearAllMasksBtn: document.getElementById('clearAllMasksBtn'),
+      addGroupBtn: document.getElementById('addGroupBtn'),
+      ftScopeWrap: document.getElementById('ftScopeWrap'),
+      ftScopeSelect: document.getElementById('ftScopeSelect'),
+      ftRadiusWrap: document.getElementById('ftRadiusWrap'),
+      ftRadiusSlider: document.getElementById('ftRadiusSlider'),
+      ftRadiusVal: document.getElementById('ftRadiusVal'),
+      ftStrictSlider: document.getElementById('ftStrictSlider'),
+      ftStrictVal: document.getElementById('ftStrictVal'),
+      ftBgToggle: document.getElementById('ftBgToggle'),
+      ftBgSlider: document.getElementById('ftBgSlider'),
+      ftBgVal: document.getElementById('ftBgVal'),
+      runFinetuneBtn: document.getElementById('runFinetuneBtn'),
+      ftStatusText: document.getElementById('ftStatusText'),
+      kSlider: document.getElementById('kSlider'),
+      kValue: document.getElementById('kValue'),
+      textureSlider: document.getElementById('textureSlider'),
+      textureValue: document.getElementById('textureValue'),
+      smoothSlider: document.getElementById('smoothSlider'),
+      smoothValue: document.getElementById('smoothValue'),
+      bgToggle: document.getElementById('bgToggle'),
+      bgThreshSlider: document.getElementById('bgThreshSlider'),
+      bgThreshVal: document.getElementById('bgThreshVal'),
+      runSegBtn: document.getElementById('runSegBtn'),
+      toastContainer: document.getElementById('toastContainer'),
+      confirmModal: document.getElementById('confirmModal'),
+      confirmTitle: document.getElementById('confirmTitle'),
+      confirmMessage: document.getElementById('confirmMessage'),
+      confirmCancel: document.getElementById('confirmCancel'),
+      confirmOk: document.getElementById('confirmOk')
+    };
+
+    // =========================================================================
+    // UI Helpers
+    // =========================================================================
+    function showToast(msg, type = 'info') {
+      const cls = {
+        info: 'bg-slate-800 border-slate-600 text-slate-100',
+        success: 'bg-emerald-950/95 border-emerald-500/60 text-emerald-200',
+        error: 'bg-rose-950/95 border-rose-500/60 text-rose-200'
+      }[type] || 'bg-slate-800 border-slate-600 text-slate-100';
+      const el = document.createElement('div');
+      el.className = `px-4 py-2 rounded-lg border text-xs font-medium shadow-xl backdrop-blur-md transition-opacity duration-300 ${cls}`;
+      el.textContent = msg;
+      dom.toastContainer.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        setTimeout(() => el.remove(), 300);
+      }, 2800);
+    }
+
+    function showConfirm(title, message) {
+      return new Promise((resolve) => {
+        dom.confirmTitle.textContent = title;
+        dom.confirmMessage.textContent = message;
+        dom.confirmModal.classList.remove('hidden');
+        dom.confirmModal.classList.add('flex');
+        const done = (v) => {
+          dom.confirmModal.classList.add('hidden');
+          dom.confirmModal.classList.remove('flex');
+          dom.confirmOk.onclick = null;
+          dom.confirmCancel.onclick = null;
+          resolve(v);
+        };
+        dom.confirmOk.onclick = () => done(true);
+        dom.confirmCancel.onclick = () => done(false);
+      });
+    }
+
+    function setLoading(active, text = 'Processing...') {
+      dom.loadingText.textContent = text;
+      dom.loadingOverlay.classList.toggle('hidden', !active);
+      dom.loadingOverlay.classList.toggle('flex', active);
+    }
+
+    function hexToRgb(hex) {
+      const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+      return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [34, 211, 238];
+    }
+
+    function rgbToLab(r, g, b) {
+      let rn = r / 255, gn = g / 255, bn = b / 255;
+      rn = rn > 0.04045 ? Math.pow((rn + 0.055) / 1.055, 2.4) : rn / 12.92;
+      gn = gn > 0.04045 ? Math.pow((gn + 0.055) / 1.055, 2.4) : gn / 12.92;
+      bn = bn > 0.04045 ? Math.pow((bn + 0.055) / 1.055, 2.4) : bn / 12.92;
+      const x = (rn * 0.4124 + gn * 0.3576 + bn * 0.1805) / 0.95047;
+      const y = (rn * 0.2126 + gn * 0.7152 + bn * 0.0722);
+      const z = (rn * 0.0193 + gn * 0.1192 + bn * 0.9505) / 1.08883;
+      const f = (t) => (t > 0.008856 ? Math.cbrt(t) : (7.787 * t) + 16 / 116);
+      const fx = f(x), fy = f(y), fz = f(z);
+      return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+    }
+
+    // =========================================================================
+    // 1. ImageLoader — Preserves Exact Native Resolution
+    // =========================================================================
+    const ImageLoader = {
+      loadFromFile(file) {
+        if (!file.type.startsWith('image/')) {
+          showToast('Please choose a JPG, JPEG, PNG, or WebP image.', 'error');
+          return;
+        }
+        setLoading(true, 'Loading original image at native resolution...');
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => {
+            this.mount(img, file.name);
+            setLoading(false);
+            showToast(`Loaded ${img.naturalWidth} × ${img.naturalHeight} px original image`, 'success');
+          };
+          img.onerror = () => {
+            setLoading(false);
+            showToast('Could not decode image file.', 'error');
+          };
+          img.src = ev.target.result;
+        };
+        reader.readAsDataURL(file);
+      },
+
+      mount(imgOrCanvas, name = 'he_slide') {
+        const w = imgOrCanvas.naturalWidth || imgOrCanvas.width;
+        const h = imgOrCanvas.naturalHeight || imgOrCanvas.height;
+
+        state.hasImage = true;
+        state.width = w;
+        state.height = h;
+        state.fileName = name.replace(/\.[^.]+$/, '');
+
+        // Native-resolution original image layer
+        dom.origCanvas.width = w;
+        dom.origCanvas.height = h;
+        const octx = dom.origCanvas.getContext('2d');
+        octx.clearRect(0, 0, w, h);
+        octx.drawImage(imgOrCanvas, 0, 0, w, h);
+
+        // Native-resolution synchronized mask layer
+        dom.maskCanvas.width = w;
+        dom.maskCanvas.height = h;
+        dom.stage.style.width = `${w}px`;
+        dom.stage.style.height = `${h}px`;
+
+        state.labels = new Uint8Array(w * h); // 0 = unlabelled
+
+        // Extract working analysis grid (caps compute size for huge JPGs while keeping display/mask native)
+        FeatureExtractor.compute(dom.origCanvas, w, h);
+
+        // Initialize 3 clean starter groups
+        state.groups = [
+          { id: 1, name: 'Group 1', color: PALETTE[0], visible: true, count: 0 },
+          { id: 2, name: 'Group 2', color: PALETTE[1], visible: true, count: 0 },
+          { id: 3, name: 'Group 3', color: PALETTE[2], visible: true, count: 0 }
+        ];
+        state.activeGroupId = 1;
+        state.history = [];
+        state.historyIndex = -1;
+        pushHistory();
+
+        dom.emptyState.classList.add('hidden');
+        dom.stage.classList.remove('hidden');
+        dom.resBadge.textContent = `${w.toLocaleString()} × ${h.toLocaleString()} px`;
+
+        MaskRenderer.rebuildFull();
+        MaskRenderer.updateOverlayVisibility();
+        fitToViewport();
+        renderGroupList();
+      },
+
+      createSampleHESlide(w = 1024, h = 720) {
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#faf8fb';
+        ctx.fillRect(0, 0, w, h);
+
+        let seed = 8241;
+        const rand = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+        const cx = w * 0.5, cy = h * 0.5;
+
+        const organicRing = (rx, ry, wobble, color, alpha = 1) => {
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          for (let i = 0; i <= 72; i++) {
+            const a = (i / 72) * Math.PI * 2;
+            const dr = 1 + Math.sin(a * 5 + 0.6) * wobble + Math.cos(a * 9) * wobble * 0.4;
+            const x = cx + Math.cos(a) * rx * dr;
+            const y = cy + Math.sin(a) * ry * dr;
+            i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        };
+
+        organicRing(390, 285, 0.06, '#f1c7da');
+        organicRing(305, 222, 0.045, '#c94f85');
+        organicRing(265, 192, 0.035, '#b2396e', 0.9);
+        organicRing(208, 152, 0.06, '#e798b9', 0.95);
+
+        // Pale necrotic core
+        ctx.save();
+        ctx.translate(cx + 68, cy - 26);
+        ctx.rotate(-0.3);
+        ctx.fillStyle = '#f5e0ea';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 92, 56, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        // White lipid clefts
+        for (let i = 0; i < 20; i++) {
+          ctx.save();
+          ctx.fillStyle = '#fcfafc';
+          ctx.translate(cx + 25 + rand() * 100, cy - 58 + rand() * 68);
+          ctx.rotate(rand() * Math.PI);
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 10 + rand() * 16, 4 + rand() * 6, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Open central lumen
+        ctx.save();
+        ctx.fillStyle = '#fbfafc';
+        ctx.beginPath();
+        for (let i = 0; i <= 54; i++) {
+          const a = (i / 54) * Math.PI * 2;
+          const dr = 1 + Math.sin(a * 4) * 0.06;
+          const x = cx - 44 + Math.cos(a) * 92 * dr;
+          const y = cy + 16 + Math.sin(a) * 68 * dr;
+          i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+
+        // Hematoxylin inflammatory clusters
+        for (const [ix, iy, ir] of [[cx - 180, cy - 110, 52], [cx + 165, cy + 100, 48], [cx + 30, cy + 158, 40]]) {
+          ctx.fillStyle = 'rgba(92, 46, 133, 0.55)';
+          ctx.beginPath();
+          ctx.arc(ix, iy, ir, 0, Math.PI * 2);
+          ctx.fill();
+          for (let j = 0; j < 260; j++) {
+            const ang = rand() * Math.PI * 2;
+            const d = Math.sqrt(rand()) * ir * 1.1;
+            ctx.fillStyle = rand() > 0.4 ? '#2d144e' : '#4a2278';
+            ctx.beginPath();
+            ctx.arc(ix + Math.cos(ang) * d, iy + Math.sin(ang) * d, 1.8 + rand() * 2.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        return c;
+      }
+    };
+
+    // =========================================================================
+    // 2. FeatureExtractor — CIELAB + Local Texture on Working Analysis Grid
+    // =========================================================================
+    const FeatureExtractor = {
+      MAX_GRID_DIM: 900,
+      compute(origCanvas, w, h) {
+        const scale = Math.max(w, h) > this.MAX_GRID_DIM ? this.MAX_GRID_DIM / Math.max(w, h) : 1;
+        const gw = Math.max(1, Math.round(w * scale));
+        const gh = Math.max(1, Math.round(h * scale));
+        state.gridW = gw;
+        state.gridH = gh;
+        state.scaleX = gw / w;
+        state.scaleY = gh / h;
+
+        const tmp = document.createElement('canvas');
+        tmp.width = gw; tmp.height = gh;
+        const tctx = tmp.getContext('2d');
+        tctx.drawImage(origCanvas, 0, 0, gw, gh);
+        const data = tctx.getImageData(0, 0, gw, gh).data;
+        state.origRgbGrid = data;
+
+        const n = gw * gh;
+        const labGrid = new Float32Array(n * 3);
+        const lum = new Float32Array(n);
+        for (let i = 0, p = 0, l = 0; i < n; i++, p += 4, l += 3) {
+          const r = data[p], g = data[p + 1], b = data[p + 2];
+          const lab = rgbToLab(r, g, b);
+          labGrid[l] = lab[0]; labGrid[l + 1] = lab[1]; labGrid[l + 2] = lab[2];
+          lum[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+        }
+        state.labGrid = labGrid;
+
+        // 3x3 local luminance standard deviation (texture proxy)
+        const texGrid = new Float32Array(n);
+        let maxV = 1e-5;
+        for (let y = 1; y < gh - 1; y++) {
+          for (let x = 1; x < gw - 1; x++) {
+            let sum = 0, sumSq = 0;
+            for (let dy = -1; dy <= 1; dy++) {
+              const row = (y + dy) * gw;
+              for (let dx = -1; dx <= 1; dx++) {
+                const v = lum[row + x + dx];
+                sum += v; sumSq += v * v;
+              }
+            }
+            const mean = sum / 9;
+            const std = Math.sqrt(Math.max(0, sumSq / 9 - mean * mean));
+            texGrid[y * gw + x] = std;
+            if (std > maxV) maxV = std;
+          }
+        }
+        const inv = 100 / maxV;
+        for (let i = 0; i < n; i++) texGrid[i] *= inv;
+        state.texGrid = texGrid;
+      }
+    };
+
+    // =========================================================================
+    // 3. SegmentationEngine — K-Means++, Seeded Finetune, Magic Fill
+    // =========================================================================
+    const SegmentationEngine = {
+      // Sample current native mask down to the working analysis grid
+      downsampleLabels() {
+        const gw = state.gridW, gh = state.gridH;
+        const w = state.width, h = state.height;
+        const out = new Uint8Array(gw * gh);
+        if (gw === w && gh === h) { out.set(state.labels); return out; }
+        for (let gy = 0; gy < gh; gy++) {
+          const ny = Math.min(h - 1, Math.floor(gy / state.scaleY));
+          const nRow = ny * w, gRow = gy * gw;
+          for (let gx = 0; gx < gw; gx++) {
+            const nx = Math.min(w - 1, Math.floor(gx / state.scaleX));
+            out[gRow + gx] = state.labels[nRow + nx];
+          }
+        }
+        return out;
+      },
+
+      // Nearest-neighbor upsample working grid labels back to full native mask
+      upsampleLabels(gridLabels) {
+        const gw = state.gridW, gh = state.gridH;
+        const w = state.width, h = state.height;
+        if (gw === w && gh === h) { state.labels.set(gridLabels); return; }
+        for (let y = 0; y < h; y++) {
+          const gy = Math.min(gh - 1, Math.floor(y * state.scaleY));
+          const nRow = y * w, gRow = gy * gw;
+          for (let x = 0; x < w; x++) {
+            const gx = Math.min(gw - 1, Math.floor(x * state.scaleX));
+            state.labels[nRow + x] = gridLabels[gRow + gx];
+          }
+        }
+      },
+
+      smoothMajority(labels, w, h, maxId, passes) {
+        if (passes <= 0) return;
+        const buf = new Uint8Array(w * h);
+        const hist = new Int32Array(Math.max(16, maxId + 1));
+        for (let p = 0; p < passes; p++) {
+          buf.set(labels);
+          for (let y = 1; y < h - 1; y++) {
+            const row = y * w;
+            for (let x = 1; x < w - 1; x++) {
+              const idx = row + x;
+              if (labels[idx] === 0) continue;
+              hist.fill(0);
+              let bestL = labels[idx], bestC = 0;
+              for (let dy = -1; dy <= 1; dy++) {
+                const rOff = (y + dy) * w;
+                for (let dx = -1; dx <= 1; dx++) {
+                  const lv = labels[rOff + x + dx];
+                  if (lv > 0 && lv < hist.length) {
+                    const c = ++hist[lv];
+                    if (c > bestC) { bestC = c; bestL = lv; }
+                  }
+                }
+              }
+              buf[idx] = bestL;
+            }
+          }
+          labels.set(buf);
+        }
+      },
+
+      runAutoSeg() {
+        if (!state.hasImage) return;
+        setLoading(true, 'Running K-Means++ clustering...');
+        setTimeout(() => {
+          const gw = state.gridW, gh = state.gridH, n = gw * gh;
+          const rgb = state.origRgbGrid, lab = state.labGrid, tex = state.texGrid;
+          const k = parseInt(dom.kSlider.value, 10);
+          const texW = parseInt(dom.textureSlider.value, 10) / 100;
+          const colW = 1 - texW * 0.65;
+          const smoothPasses = parseInt(dom.smoothSlider.value, 10);
+          const excludeBg = dom.bgToggle.checked;
+          const bgThresh = parseInt(dom.bgThreshSlider.value, 10);
+
+          const isTissue = new Uint8Array(n);
+          const samples = [];
+          const step = Math.max(1, Math.floor(Math.sqrt(n / 12000)));
+          for (let y = 0; y < gh; y++) {
+            for (let x = 0; x < gw; x++) {
+              const idx = y * gw + x, p = idx * 4;
+              const isWhite = excludeBg && rgb[p] >= bgThresh && rgb[p + 1] >= bgThresh && rgb[p + 2] >= bgThresh;
+              if (!isWhite) {
+                isTissue[idx] = 1;
+                if (y % step === 0 && x % step === 0) {
+                  const li = idx * 3;
+                  samples.push([lab[li] * colW, lab[li + 1] * colW, lab[li + 2] * colW, tex[idx] * texW * 1.4]);
+                }
+              }
+            }
+          }
+
+          if (samples.length < k) {
+            setLoading(false);
+            showToast('Not enough tissue pixels found. Try raising White Threshold.', 'error');
+            return;
+          }
+
+          // K-Means++ init
+          const centroids = [[...samples[Math.floor(samples.length / 2)]]];
+          const distSq = new Float32Array(samples.length);
+          for (let c = 1; c < k; c++) {
+            let total = 0;
+            for (let i = 0; i < samples.length; i++) {
+              const s = samples[i];
+              let minD = Infinity;
+              for (const cen of centroids) {
+                const d = (s[0] - cen[0]) ** 2 + (s[1] - cen[1]) ** 2 + (s[2] - cen[2]) ** 2 + (s[3] - cen[3]) ** 2;
+                if (d < minD) minD = d;
+              }
+              distSq[i] = minD; total += minD;
+            }
+            let r = total * ((c * 0.6180339887) % 1), pick = 0;
+            for (let i = 0; i < samples.length; i++) { r -= distSq[i]; if (r <= 0) { pick = i; break; } }
+            centroids.push([...samples[pick]]);
+          }
+
+          const assign = new Int32Array(samples.length);
+          const sums = Array.from({ length: k }, () => [0, 0, 0, 0]);
+          const counts = new Int32Array(k);
+          for (let iter = 0; iter < 14; iter++) {
+            counts.fill(0);
+            for (let j = 0; j < k; j++) sums[j][0] = sums[j][1] = sums[j][2] = sums[j][3] = 0;
+            let changed = 0;
+            for (let i = 0; i < samples.length; i++) {
+              const s = samples[i];
+              let best = 0, bestD = Infinity;
+              for (let j = 0; j < k; j++) {
+                const cen = centroids[j];
+                const d = (s[0] - cen[0]) ** 2 + (s[1] - cen[1]) ** 2 + (s[2] - cen[2]) ** 2 + (s[3] - cen[3]) ** 2;
+                if (d < bestD) { bestD = d; best = j; }
+              }
+              if (assign[i] !== best) { assign[i] = best; changed++; }
+              sums[best][0] += s[0]; sums[best][1] += s[1]; sums[best][2] += s[2]; sums[best][3] += s[3];
+              counts[best]++;
+            }
+            for (let j = 0; j < k; j++) {
+              if (counts[j] > 0) for (let d = 0; d < 4; d++) centroids[j][d] = sums[j][d] / counts[j];
+            }
+            if (changed < samples.length * 0.005) break;
+          }
+
+          const gLabels = new Uint8Array(n);
+          for (let i = 0; i < n; i++) {
+            if (!isTissue[i]) continue;
+            const li = i * 3;
+            const f0 = lab[li] * colW, f1 = lab[li + 1] * colW, f2 = lab[li + 2] * colW, f3 = tex[i] * texW * 1.4;
+            let best = 0, bestD = Infinity;
+            for (let j = 0; j < k; j++) {
+              const cen = centroids[j];
+              const d = (f0 - cen[0]) ** 2 + (f1 - cen[1]) ** 2 + (f2 - cen[2]) ** 2 + (f3 - cen[3]) ** 2;
+              if (d < bestD) { bestD = d; best = j; }
+            }
+            gLabels[i] = best + 1; // 1-indexed group IDs
+          }
+
+          this.smoothMajority(gLabels, gw, gh, k, smoothPasses);
+          this.upsampleLabels(gLabels);
+
+          state.groups = [];
+          for (let j = 1; j <= k; j++) {
+            state.groups.push({ id: j, name: `Group ${j}`, color: PALETTE[(j - 1) % PALETTE.length], visible: true, count: 0 });
+          }
+          state.activeGroupId = 1;
+
+          pushHistory();
+          recomputeGroupCounts();
+          MaskRenderer.rebuildFull();
+          renderGroupList();
+          setLoading(false);
+          showToast(`Auto-segmented into ${k} groups (original image untouched)`, 'success');
+        }, 25);
+      },
+
+      runSeededFinetune() {
+        if (!state.hasImage) return;
+        const gLabels = this.downsampleLabels();
+        const gw = state.gridW, gh = state.gridH, n = gw * gh;
+        const lab = state.labGrid, tex = state.texGrid, rgb = state.origRgbGrid;
+
+        // Gather signatures from manually painted seed pixels
+        const sigMap = new Map();
+        for (const g of state.groups) {
+          sigMap.set(g.id, { id: g.id, name: g.name, count: 0, sum: [0, 0, 0, 0], mean: [0, 0, 0, 0] });
+        }
+        for (let i = 0; i < n; i++) {
+          const s = sigMap.get(gLabels[i]);
+          if (!s) continue;
+          const li = i * 3;
+          s.count++;
+          s.sum[0] += lab[li]; s.sum[1] += lab[li + 1]; s.sum[2] += lab[li + 2]; s.sum[3] += tex[i] * 0.45;
+        }
+        const sigs = [];
+        for (const s of sigMap.values()) {
+          if (s.count >= 8) {
+            for (let d = 0; d < 4; d++) s.mean[d] = s.sum[d] / s.count;
+            sigs.push(s);
+          }
+        }
+        if (sigs.length === 0) {
+          showToast('Paint seed strokes into at least one group first.', 'error');
+          return;
+        }
+
+        const mode = document.querySelector('input[name="finetuneMode"]:checked').value;
+        const scope = dom.ftScopeSelect.value;
+        const radiusNative = parseInt(dom.ftRadiusSlider.value, 10);
+        const radius = Math.max(2, Math.round(radiusNative * Math.min(state.scaleX, state.scaleY)));
+        const strictness = parseInt(dom.ftStrictSlider.value, 10) / 100; // higher = stricter = smaller maxDist
+        const maxDist = 20 + (1 - strictness) * 75;
+        const maxDistSq = maxDist * maxDist;
+        const excludeBg = dom.ftBgToggle.checked;
+        const bgThresh = parseInt(dom.ftBgSlider.value, 10);
+
+        setLoading(true, 'Finetuning manual regions...');
+        setTimeout(() => {
+          const out = new Uint8Array(gLabels);
+          let updated = 0;
+
+          const classify = (i) => {
+            const li = i * 3;
+            const f0 = lab[li], f1 = lab[li + 1], f2 = lab[li + 2], f3 = tex[i] * 0.45;
+            let bestId = 0, bestD = Infinity;
+            for (const s of sigs) {
+              const d = (f0 - s.mean[0]) ** 2 + (f1 - s.mean[1]) ** 2 + (f2 - s.mean[2]) ** 2 + (f3 - s.mean[3]) ** 2;
+              if (d < bestD) { bestD = d; bestId = s.id; }
+            }
+            return bestD <= maxDistSq ? bestId : 0;
+          };
+
+          if (mode === 'expand' && scope === 'whole') {
+            for (let i = 0; i < n; i++) {
+              if (gLabels[i] !== 0) continue;
+              const p = i * 4;
+              if (excludeBg && rgb[p] >= bgThresh && rgb[p + 1] >= bgThresh && rgb[p + 2] >= bgThresh) continue;
+              const best = classify(i);
+              if (best > 0) { out[i] = best; updated++; }
+            }
+          } else if (mode === 'expand' && scope === 'local') {
+            const distMap = new Int16Array(n); distMap.fill(-1);
+            const queue = new Int32Array(n);
+            let head = 0, tail = 0;
+            for (let i = 0; i < n; i++) if (gLabels[i] > 0) { distMap[i] = 0; queue[tail++] = i; }
+            while (head < tail) {
+              const idx = queue[head++], d = distMap[idx];
+              if (d >= radius) continue;
+              const x = idx % gw, y = (idx - x) / gw;
+              const nbrs = [];
+              if (x > 0) nbrs.push(idx - 1);
+              if (x < gw - 1) nbrs.push(idx + 1);
+              if (y > 0) nbrs.push(idx - gw);
+              if (y < gh - 1) nbrs.push(idx + gw);
+              for (const ni of nbrs) {
+                if (distMap[ni] === -1) {
+                  distMap[ni] = d + 1; queue[tail++] = ni;
+                  if (gLabels[ni] === 0) {
+                    const p = ni * 4;
+                    if (excludeBg && rgb[p] >= bgThresh && rgb[p + 1] >= bgThresh && rgb[p + 2] >= bgThresh) continue;
+                    const best = classify(ni);
+                    if (best > 0) { out[ni] = best; updated++; }
+                  }
+                }
+              }
+            }
+          } else if (mode === 'snap') {
+            const band = Math.max(2, Math.round(radius * 0.6));
+            const distMap = new Int16Array(n); distMap.fill(-1);
+            const queue = new Int32Array(n);
+            let head = 0, tail = 0;
+            for (let y = 1; y < gh - 1; y++) {
+              for (let x = 1; x < gw - 1; x++) {
+                const i = y * gw + x, lv = gLabels[i];
+                if (lv !== gLabels[i - 1] || lv !== gLabels[i + 1] || lv !== gLabels[i - gw] || lv !== gLabels[i + gw]) {
+                  distMap[i] = 0; queue[tail++] = i;
+                }
+              }
+            }
+            while (head < tail) {
+              const idx = queue[head++], d = distMap[idx];
+              if (d > band) continue;
+              const p = idx * 4;
+              if (!(excludeBg && rgb[p] >= bgThresh && rgb[p + 1] >= bgThresh && rgb[p + 2] >= bgThresh)) {
+                const best = classify(idx);
+                if (best > 0 && best !== gLabels[idx]) { out[idx] = best; updated++; }
+              }
+              if (d === band) continue;
+              const x = idx % gw, y = (idx - x) / gw;
+              if (x > 0 && distMap[idx - 1] === -1) { distMap[idx - 1] = d + 1; queue[tail++] = idx - 1; }
+              if (x < gw - 1 && distMap[idx + 1] === -1) { distMap[idx + 1] = d + 1; queue[tail++] = idx + 1; }
+              if (y > 0 && distMap[idx - gw] === -1) { distMap[idx - gw] = d + 1; queue[tail++] = idx - gw; }
+              if (y < gh - 1 && distMap[idx + gw] === -1) { distMap[idx + gw] = d + 1; queue[tail++] = idx + gw; }
+            }
+          }
+
+          const maxId = state.groups.reduce((m, g) => Math.max(m, g.id), 1);
+          this.smoothMajority(out, gw, gh, maxId, 1);
+          this.upsampleLabels(out);
+
+          pushHistory();
+          recomputeGroupCounts();
+          MaskRenderer.rebuildFull();
+          renderGroupList();
+          setLoading(false);
+
+          const seedSummary = sigs.map((s) => `${s.name}: ${s.count.toLocaleString()}`).join(' • ');
+          dom.ftStatusText.innerHTML = `<div><span class="text-cyan-400 font-medium">Seeds (grid):</span> ${seedSummary}</div><div><span class="text-emerald-400 font-medium">Updated:</span> ${updated.toLocaleString()} grid pixels</div>`;
+          showToast(`Finetuned using ${sigs.length} group seed(s)`, 'success');
+        }, 25);
+      },
+
+      magicFill(nx, ny, targetId) {
+        const gx = Math.min(state.gridW - 1, Math.max(0, Math.floor(nx * state.scaleX)));
+        const gy = Math.min(state.gridH - 1, Math.max(0, Math.floor(ny * state.scaleY)));
+        const gw = state.gridW, gh = state.gridH;
+        const startIdx = gy * gw + gx;
+        const lab = state.labGrid;
+        const sL = lab[startIdx * 3], sA = lab[startIdx * 3 + 1], sB = lab[startIdx * 3 + 2];
+        const tolSq = state.fillTolerance * state.fillTolerance;
+
+        const gLabels = this.downsampleLabels();
+        const visited = new Uint8Array(gw * gh);
+        const stack = [startIdx];
+        visited[startIdx] = 1;
+        let count = 0;
+        while (stack.length > 0) {
+          const idx = stack.pop();
+          gLabels[idx] = targetId;
+          count++;
+          const x = idx % gw, y = (idx - x) / gw;
+          const nbrs = [];
+          if (x > 0) nbrs.push(idx - 1);
+          if (x < gw - 1) nbrs.push(idx + 1);
+          if (y > 0) nbrs.push(idx - gw);
+          if (y < gh - 1) nbrs.push(idx + gw);
+          for (const ni of nbrs) {
+            if (visited[ni]) continue;
+            visited[ni] = 1;
+            const li = ni * 3;
+            const d = (lab[li] - sL) ** 2 + (lab[li + 1] - sA) ** 2 + (lab[li + 2] - sB) ** 2;
+            if (d <= tolSq) stack.push(ni);
+          }
+        }
+        this.upsampleLabels(gLabels);
+        pushHistory();
+        recomputeGroupCounts();
+        MaskRenderer.rebuildFull();
+        renderGroupList();
+        showToast(`Magic Fill added ${count.toLocaleString()} grid pixels`, 'info');
+      }
+    };
+
+    // =========================================================================
+    // 4. MaskRenderer — Synchronized Overlay, Split View & Transform
+    // =========================================================================
+    const MaskRenderer = {
+      rebuildFull() {
+        if (!state.labels) return;
+        const w = state.width, h = state.height;
+        const ctx = dom.maskCanvas.getContext('2d');
+        const img = ctx.createImageData(w, h);
+        const out = img.data;
+
+        const maxId = state.groups.reduce((m, g) => Math.max(m, g.id), 1);
+        const lutR = new Uint8Array(maxId + 1);
+        const lutG = new Uint8Array(maxId + 1);
+        const lutB = new Uint8Array(maxId + 1);
+        const lutV = new Uint8Array(maxId + 1);
+        for (const g of state.groups) {
+          const [r, gg, b] = hexToRgb(g.color);
+          lutR[g.id] = r; lutG[g.id] = gg; lutB[g.id] = b; lutV[g.id] = g.visible ? 1 : 0;
+        }
+        const labels = state.labels;
+        for (let i = 0, p = 0; i < labels.length; i++, p += 4) {
+          const id = labels[i];
+          if (id > 0 && id <= maxId && lutV[id]) {
+            out[p] = lutR[id]; out[p + 1] = lutG[id]; out[p + 2] = lutB[id]; out[p + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+      },
+
+      updateOverlayVisibility() {
+        const show = state.maskVisible && !state.peekingOriginal;
+        dom.maskCanvas.style.opacity = show ? String(state.opacity) : '0';
+        dom.toggleMaskBtn.textContent = state.maskVisible ? 'Mask: ON' : 'Mask: OFF';
+        dom.toggleMaskBtn.className = state.maskVisible
+          ? 'px-2 py-1 rounded-md bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 text-[11px] font-medium hover:bg-cyan-500/30 transition whitespace-nowrap'
+          : 'px-2 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-400 text-[11px] font-medium hover:bg-slate-700 transition whitespace-nowrap';
+        this.updateSplitClip();
+      },
+
+      updateSplitClip() {
+        if (!state.splitView || !state.hasImage) {
+          dom.splitDivider.style.display = 'none';
+          dom.maskCanvas.style.clipPath = 'none';
+          return;
+        }
+        const rect = dom.viewport.getBoundingClientRect();
+        const splitScreenX = rect.width * state.splitRatio;
+        dom.splitDivider.style.display = 'block';
+        dom.splitDivider.style.left = `${splitScreenX}px`;
+        // Convert viewport split X to native image X coordinate for clipping maskCanvas
+        const imgSplitX = Math.max(0, Math.min(state.width, (splitScreenX - state.panX) / state.zoom));
+        dom.maskCanvas.style.clipPath = `inset(0 0 0 ${imgSplitX}px)`;
+      },
+
+      applyTransform() {
+        dom.stage.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+        dom.zoomReadout.textContent = `${Math.round(state.zoom * 100)}%`;
+        this.updateSplitClip();
+        updateBrushCursorSize();
+      }
+    };
+
+    // =========================================================================
+    // Viewport Pan/Zoom & Brush Drawing Helpers
+    // =========================================================================
+    function fitToViewport() {
+      if (!state.hasImage) return;
+      const rect = dom.viewport.getBoundingClientRect();
+      const pad = 28;
+      state.zoom = Math.max(0.05, Math.min((rect.width - pad * 2) / state.width, (rect.height - pad * 2) / state.height, 4));
+      state.panX = (rect.width - state.width * state.zoom) / 2;
+      state.panY = (rect.height - state.height * state.zoom) / 2;
+      MaskRenderer.applyTransform();
+    }
+
+    function zoomAtPoint(factor, clientX, clientY) {
+      if (!state.hasImage) return;
+      const rect = dom.viewport.getBoundingClientRect();
+      const vx = clientX - rect.left;
+      const vy = clientY - rect.top;
+      const imgX = (vx - state.panX) / state.zoom;
+      const imgY = (vy - state.panY) / state.zoom;
+      state.zoom = Math.max(0.05, Math.min(16, state.zoom * factor));
+      state.panX = vx - imgX * state.zoom;
+      state.panY = vy - imgY * state.zoom;
+      MaskRenderer.applyTransform();
+    }
+
+    function screenToImage(clientX, clientY) {
+      const rect = dom.viewport.getBoundingClientRect();
+      return {
+        x: Math.floor((clientX - rect.left - state.panX) / state.zoom),
+        y: Math.floor((clientY - rect.top - state.panY) / state.zoom)
+      };
+    }
+
+    function updateBrushCursorSize() {
+      const px = Math.max(4, state.brushSize * state.zoom);
+      dom.brushCursor.style.width = `${px}px`;
+      dom.brushCursor.style.height = `${px}px`;
+      const activeGroup = state.groups.find((g) => g.id === state.activeGroupId);
+      dom.brushCursor.style.borderColor = state.tool === 'eraser' ? '#f43f5e' : (activeGroup ? activeGroup.color : '#22d3ee');
+    }
+
+    function applyBrushCircle(cx, cy, targetId) {
+      const r = Math.max(1, Math.round(state.brushSize / 2));
+      const r2 = r * r;
+      const w = state.width, h = state.height, labels = state.labels;
+      const x0 = Math.max(0, cx - r), x1 = Math.min(w - 1, cx + r);
+      const y0 = Math.max(0, cy - r), y1 = Math.min(h - 1, cy + r);
+      for (let y = y0; y <= y1; y++) {
+        const dy = y - cy, row = y * w;
+        for (let x = x0; x <= x1; x++) {
+          if ((x - cx) * (x - cx) + dy * dy <= r2) labels[row + x] = targetId;
+        }
+      }
+    }
+
+    // Fast live brush stroke onto both label buffer and maskCanvas directly
+    function paintBrushStroke(x0, y0, x1, y1, targetId) {
+      const dist = Math.hypot(x1 - x0, y1 - y0);
+      const steps = Math.max(1, Math.ceil(dist / Math.max(1, state.brushSize * 0.25)));
+      const ctx = dom.maskCanvas.getContext('2d');
+      const r = Math.max(1, state.brushSize / 2);
+
+      ctx.save();
+      if (targetId === 0) {
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.fillStyle = 'rgba(0,0,0,1)';
+      } else {
+        const grp = state.groups.find((g) => g.id === targetId);
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.fillStyle = grp ? grp.color : '#22d3ee';
+      }
+
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const ix = Math.round(x0 + (x1 - x0) * t);
+        const iy = Math.round(y0 + (y1 - y0) * t);
+        applyBrushCircle(ix, iy, targetId);
+        ctx.beginPath();
+        ctx.arc(ix, iy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // History & Group Stats
+    // =========================================================================
+    function pushHistory() {
+      if (!state.labels) return;
+      state.history = state.history.slice(0, state.historyIndex + 1);
+      state.history.push(new Uint8Array(state.labels));
+      if (state.history.length > state.maxHistory) state.history.shift();
+      else state.historyIndex++;
+      dom.undoBtn.disabled = state.historyIndex <= 0;
+      dom.redoBtn.disabled = state.historyIndex >= state.history.length - 1;
+    }
+
+    function recomputeGroupCounts() {
+      const map = new Map();
+      for (const g of state.groups) { g.count = 0; map.set(g.id, g); }
+      if (!state.labels) return;
+      for (let i = 0; i < state.labels.length; i++) {
+        const g = map.get(state.labels[i]);
+        if (g) g.count++;
+      }
+    }
+
+    function renderGroupList() {
+      const totalLabelled = state.groups.reduce((s, g) => s + g.count, 0) || 1;
+      dom.groupList.innerHTML = '';
+
+      state.groups.forEach((g) => {
+        const pct = g.count > 0 ? ((g.count / totalLabelled) * 100).toFixed(1) : '0.0';
+        const isActive = g.id === state.activeGroupId;
+
+        const card = document.createElement('div');
+        card.className = `rounded-xl p-2.5 border transition cursor-pointer ${
+          isActive ? 'bg-slate-800/95 border-cyan-500/80 shadow-md shadow-cyan-500/10' : 'bg-slate-900/75 border-slate-800 hover:border-slate-700'
+        }`;
+        card.innerHTML = `
+          <div class="flex items-center gap-1.5">
+            <input type="color" value="${g.color}" class="w-6 h-6 rounded shrink-0" title="Group color" />
+            <input type="text" value="${g.name.replace(/"/g, '&quot;')}" class="flex-1 min-w-0 bg-transparent text-xs font-medium text-white border border-transparent focus:border-slate-600 focus:bg-slate-950 rounded px-1.5 py-0.5 outline-none" />
+            <button class="vis-btn p-1 rounded hover:bg-slate-700 text-slate-300 shrink-0" title="${g.visible ? 'Hide' : 'Show'}">
+              ${g.visible
+                ? `<svg class="w-3.5 h-3.5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>`
+                : `<svg class="w-3.5 h-3.5 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21"/></svg>`}
+            </button>
+            <button class="clr-btn p-1 rounded hover:bg-amber-900/50 text-slate-500 hover:text-amber-300 shrink-0" title="Clear group pixels">
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+            </button>
+            <button class="del-btn p-1 rounded hover:bg-rose-900/60 text-slate-500 hover:text-rose-300 shrink-0" title="Delete group">
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+            </button>
+          </div>
+          <div class="mt-2 flex items-center gap-2">
+            <div class="flex-1 h-1.5 bg-slate-950 rounded-full overflow-hidden">
+              <div class="h-full rounded-full transition-all duration-300" style="width:${pct}%;background-color:${g.color};"></div>
+            </div>
+            <span class="text-[10px] text-slate-400 tabular-nums">${g.count.toLocaleString()} px</span>
+            <span class="text-[10px] font-semibold text-slate-200 tabular-nums w-10 text-right">${pct}%</span>
+          </div>
+        `;
+
+        card.addEventListener('click', (e) => {
+          if (e.target.tagName === 'INPUT' || e.target.closest('button')) return;
+          state.activeGroupId = g.id;
+          updateBrushCursorSize();
+          renderGroupList();
+        });
+        card.querySelector('input[type="color"]').addEventListener('input', (e) => {
+          g.color = e.target.value;
+          MaskRenderer.rebuildFull();
+          updateBrushCursorSize();
+        });
+        card.querySelector('input[type="color"]').addEventListener('change', () => renderGroupList());
+        card.querySelector('input[type="text"]').addEventListener('change', (e) => {
+          g.name = e.target.value.trim() || `Group ${g.id}`;
+        });
+        card.querySelector('.vis-btn').addEventListener('click', () => {
+          g.visible = !g.visible;
+          MaskRenderer.rebuildFull();
+          renderGroupList();
+        });
+        card.querySelector('.clr-btn').addEventListener('click', () => {
+          for (let i = 0; i < state.labels.length; i++) if (state.labels[i] === g.id) state.labels[i] = 0;
+          pushHistory(); recomputeGroupCounts(); MaskRenderer.rebuildFull(); renderGroupList();
+          showToast(`Cleared "${g.name}"`, 'info');
+        });
+        card.querySelector('.del-btn').addEventListener('click', async () => {
+          if (state.groups.length <= 1) { showToast('Keep at least one group.', 'error'); return; }
+          if (!(await showConfirm('Delete Group', `Delete "${g.name}" and unassign its ${g.count.toLocaleString()} pixels?`))) return;
+          for (let i = 0; i < state.labels.length; i++) if (state.labels[i] === g.id) state.labels[i] = 0;
+          state.groups = state.groups.filter((item) => item.id !== g.id);
+          if (state.activeGroupId === g.id) state.activeGroupId = state.groups[0].id;
+          pushHistory(); recomputeGroupCounts(); MaskRenderer.rebuildFull(); renderGroupList();
+        });
+
+        dom.groupList.appendChild(card);
+      });
+    }
+
+    // =========================================================================
+    // Tool & Inspector Tab Controls
+    // =========================================================================
+    function setTool(t) {
+      state.tool = t;
+      document.querySelectorAll('.tool-btn').forEach((b) => {
+        const active = b.dataset.tool === t;
+        b.className = active
+          ? 'tool-btn w-11 h-11 rounded-xl border flex flex-col items-center justify-center gap-0.5 transition bg-slate-800 border-cyan-500 text-cyan-300 shadow-inner'
+          : 'tool-btn w-11 h-11 rounded-xl border flex flex-col items-center justify-center gap-0.5 transition bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800 hover:text-slate-200';
+      });
+      dom.viewport.style.cursor = t === 'pan' ? 'grab' : t === 'fill' ? 'crosshair' : 'none';
+      if (t !== 'brush' && t !== 'eraser') dom.brushCursor.style.display = 'none';
+    }
+    document.querySelectorAll('.tool-btn').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
+
+    document.querySelectorAll('.inspector-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const target = tab.dataset.tab;
+        document.querySelectorAll('.inspector-tab').forEach((t) => {
+          const active = t.dataset.tab === target;
+          t.className = active
+            ? 'inspector-tab py-1.5 px-1 rounded-lg text-[11px] font-semibold transition bg-slate-800 text-cyan-300 border border-slate-700'
+            : 'inspector-tab py-1.5 px-1 rounded-lg text-[11px] font-semibold transition text-slate-400 hover:text-slate-200 border border-transparent';
+        });
+        document.getElementById('tabPanelGroups').classList.toggle('hidden', target !== 'groups');
+        document.getElementById('tabPanelFinetune').classList.toggle('hidden', target !== 'finetune');
+        document.getElementById('tabPanelAutoseg').classList.toggle('hidden', target !== 'autoseg');
+      });
+    });
+
+    // =========================================================================
+    // Exports (at Full Original Native Resolution)
+    // =========================================================================
+    function downloadUrl(url, filename) {
+      const a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+
+    dom.exportCompositeBtn.addEventListener('click', () => {
+      if (!state.hasImage) return;
+      const c = document.createElement('canvas'); c.width = state.width; c.height = state.height;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(dom.origCanvas, 0, 0);
+      if (state.maskVisible) { ctx.globalAlpha = state.opacity; ctx.drawImage(dom.maskCanvas, 0, 0); }
+      downloadUrl(c.toDataURL('image/png'), `${state.fileName}_masked_composite.png`);
+      dom.exportDropdown.classList.add('hidden');
+      showToast('Exported Masked Composite PNG (native res)', 'success');
+    });
+
+    dom.exportMaskTransparentBtn.addEventListener('click', () => {
+      if (!state.hasImage) return;
+      downloadUrl(dom.maskCanvas.toDataURL('image/png'), `${state.fileName}_mask_transparent.png`);
+      dom.exportDropdown.classList.add('hidden');
+      showToast('Exported Transparent Label Mask PNG', 'success');
+    });
+
+    dom.exportMaskBlackBtn.addEventListener('click', () => {
+      if (!state.hasImage) return;
+      const c = document.createElement('canvas'); c.width = state.width; c.height = state.height;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(dom.maskCanvas, 0, 0);
+      downloadUrl(c.toDataURL('image/png'), `${state.fileName}_mask_blackbg.png`);
+      dom.exportDropdown.classList.add('hidden');
+      showToast('Exported Black-BG Label Mask PNG', 'success');
+    });
+
+    dom.exportCsvBtn.addEventListener('click', () => {
+      if (!state.hasImage) return;
+      const totalImg = state.width * state.height || 1;
+      const totalLbl = state.groups.reduce((s, g) => s + g.count, 0) || 1;
+      const rows = ['Group ID,Group Name,Hex Color,Pixel Count,% of Total Image,% of Labelled Tissue'];
+      for (const g of state.groups) {
+        const pctImg = ((g.count / totalImg) * 100).toFixed(3);
+        const pctLbl = g.count > 0 ? ((g.count / totalLbl) * 100).toFixed(2) : '0.00';
+        rows.push(`${g.id},"${g.name.replace(/"/g, '""')}",${g.color},${g.count},${pctImg},${pctLbl}`);
+      }
+      const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      downloadUrl(url, `${state.fileName}_region_summary.csv`);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      dom.exportDropdown.classList.add('hidden');
+      showToast('Exported Region Summary CSV', 'success');
+    });
+
+    // =========================================================================
+    // Event Wiring
+    // =========================================================================
+    dom.uploadBtn.addEventListener('click', () => dom.fileInput.click());
+    dom.emptyUploadBtn.addEventListener('click', () => dom.fileInput.click());
+    dom.fileInput.addEventListener('change', (e) => {
+      if (e.target.files[0]) ImageLoader.loadFromFile(e.target.files[0]);
+      dom.fileInput.value = '';
+    });
+
+    const loadSample = () => {
+      ImageLoader.mount(ImageLoader.createSampleHESlide(), 'sample_he_tissue');
+      showToast('Loaded built-in 1024 × 720 synthetic H&E sample', 'info');
+    };
+    dom.sampleBtn.addEventListener('click', loadSample);
+    dom.emptySampleBtn.addEventListener('click', loadSample);
+
+    ['dragenter', 'dragover'].forEach((ev) => dom.viewport.addEventListener(ev, (e) => {
+      e.preventDefault(); dom.dropOverlay.classList.remove('hidden'); dom.dropOverlay.classList.add('flex');
+    }));
+    ['dragleave', 'drop'].forEach((ev) => dom.viewport.addEventListener(ev, (e) => {
+      e.preventDefault(); dom.dropOverlay.classList.add('hidden'); dom.dropOverlay.classList.remove('flex');
+    }));
+    dom.viewport.addEventListener('drop', (e) => {
+      if (e.dataTransfer.files[0]) ImageLoader.loadFromFile(e.dataTransfer.files[0]);
+    });
+
+    dom.exportMenuBtn.addEventListener('click', (e) => { e.stopPropagation(); dom.exportDropdown.classList.toggle('hidden'); });
+    document.addEventListener('click', () => dom.exportDropdown.classList.add('hidden'));
+
+    dom.zoomOutBtn.addEventListener('click', () => {
+      const r = dom.viewport.getBoundingClientRect();
+      zoomAtPoint(0.8, r.left + r.width / 2, r.top + r.height / 2);
+    });
+    dom.zoomInBtn.addEventListener('click', () => {
+      const r = dom.viewport.getBoundingClientRect();
+      zoomAtPoint(1.25, r.left + r.width / 2, r.top + r.height / 2);
+    });
+    dom.zoom100Btn.addEventListener('click', () => {
+      if (!state.hasImage) return;
+      const r = dom.viewport.getBoundingClientRect();
+      state.zoom = 1;
+      state.panX = (r.width - state.width) / 2;
+      state.panY = (r.height - state.height) / 2;
+      MaskRenderer.applyTransform();
+    });
+    dom.zoomFitBtn.addEventListener('click', fitToViewport);
+
+    dom.undoBtn.addEventListener('click', () => {
+      if (state.historyIndex > 0) {
+        state.historyIndex--;
+        state.labels.set(state.history[state.historyIndex]);
+        recomputeGroupCounts(); MaskRenderer.rebuildFull(); renderGroupList();
+        dom.undoBtn.disabled = state.historyIndex <= 0;
+        dom.redoBtn.disabled = false;
+      }
+    });
+    dom.redoBtn.addEventListener('click', () => {
+      if (state.historyIndex < state.history.length - 1) {
+        state.historyIndex++;
+        state.labels.set(state.history[state.historyIndex]);
+        recomputeGroupCounts(); MaskRenderer.rebuildFull(); renderGroupList();
+        dom.undoBtn.disabled = false;
+        dom.redoBtn.disabled = state.historyIndex >= state.history.length - 1;
+      }
+    });
+
+    // Original Image Visibility Controls
+    dom.opacitySlider.addEventListener('input', () => {
+      const v = parseInt(dom.opacitySlider.value, 10);
+      state.opacity = v / 100;
+      dom.opacityVal.textContent = `${v}%`;
+      MaskRenderer.updateOverlayVisibility();
+    });
+    dom.toggleMaskBtn.addEventListener('click', () => {
+      state.maskVisible = !state.maskVisible;
+      MaskRenderer.updateOverlayVisibility();
+    });
+
+    const startPeek = () => { state.peekingOriginal = true; MaskRenderer.updateOverlayVisibility(); };
+    const endPeek = () => { state.peekingOriginal = false; MaskRenderer.updateOverlayVisibility(); };
+    dom.peekOriginalBtn.addEventListener('pointerdown', startPeek);
+    dom.peekOriginalBtn.addEventListener('pointerup', endPeek);
+    dom.peekOriginalBtn.addEventListener('pointerleave', endPeek);
+
+    dom.splitViewBtn.addEventListener('click', () => {
+      state.splitView = !state.splitView;
+      dom.splitViewBtn.className = state.splitView
+        ? 'px-2 py-1 rounded-md bg-cyan-500/20 border border-cyan-500/50 text-cyan-200 text-[11px] font-medium transition whitespace-nowrap'
+        : 'px-2 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-200 text-[11px] font-medium hover:bg-slate-700 transition whitespace-nowrap';
+      MaskRenderer.updateSplitClip();
+    });
+
+    dom.splitDivider.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      state.isDraggingSplit = true;
+      dom.splitDivider.setPointerCapture(e.pointerId);
+    });
+    dom.splitDivider.addEventListener('pointermove', (e) => {
+      if (!state.isDraggingSplit) return;
+      const r = dom.viewport.getBoundingClientRect();
+      state.splitRatio = Math.max(0.05, Math.min(0.95, (e.clientX - r.left) / r.width));
+      MaskRenderer.updateSplitClip();
+    });
+    dom.splitDivider.addEventListener('pointerup', () => { state.isDraggingSplit = false; });
+
+    // Sliders
+    const syncBrushSize = (v) => {
+      state.brushSize = Math.max(1, Math.min(200, v));
+      dom.brushSizeSlider.value = state.brushSize;
+      dom.brushSizeVal.textContent = `${state.brushSize} px`;
+      dom.leftBrushSize.textContent = `${state.brushSize}px`;
+      updateBrushCursorSize();
+    };
+    dom.brushSizeSlider.addEventListener('input', () => syncBrushSize(parseInt(dom.brushSizeSlider.value, 10)));
+    dom.fillTolSlider.addEventListener('input', () => {
+      state.fillTolerance = parseInt(dom.fillTolSlider.value, 10);
+      dom.fillTolVal.textContent = `${state.fillTolerance}`;
+    });
+
+    dom.ftRadiusSlider.addEventListener('input', () => dom.ftRadiusVal.textContent = `${dom.ftRadiusSlider.value} px`);
+    dom.ftStrictSlider.addEventListener('input', () => dom.ftStrictVal.textContent = `${dom.ftStrictSlider.value}%`);
+    dom.ftBgSlider.addEventListener('input', () => dom.ftBgVal.textContent = dom.ftBgSlider.value);
+    document.querySelectorAll('input[name="finetuneMode"]').forEach((r) => {
+      r.addEventListener('change', () => {
+        dom.ftScopeWrap.classList.toggle('hidden', r.value === 'snap' && r.checked);
+      });
+    });
+    dom.ftScopeSelect.addEventListener('change', () => {
+      dom.ftRadiusWrap.classList.toggle('opacity-40', dom.ftScopeSelect.value === 'whole');
+    });
+    dom.runFinetuneBtn.addEventListener('click', () => SegmentationEngine.runSeededFinetune());
+
+    dom.kSlider.addEventListener('input', () => dom.kValue.textContent = `${dom.kSlider.value} groups`);
+    dom.textureSlider.addEventListener('input', () => dom.textureValue.textContent = `${dom.textureSlider.value}% Tex`);
+    dom.smoothSlider.addEventListener('input', () => dom.smoothValue.textContent = `${dom.smoothSlider.value} passes`);
+    dom.bgThreshSlider.addEventListener('input', () => dom.bgThreshVal.textContent = dom.bgThreshSlider.value);
+    dom.runSegBtn.addEventListener('click', () => SegmentationEngine.runAutoSeg());
+
+    dom.addGroupBtn.addEventListener('click', () => {
+      const nextId = state.groups.reduce((m, g) => Math.max(m, g.id), 0) + 1;
+      state.groups.push({ id: nextId, name: `Group ${nextId}`, color: PALETTE[(nextId - 1) % PALETTE.length], visible: true, count: 0 });
+      state.activeGroupId = nextId;
+      updateBrushCursorSize();
+      renderGroupList();
+    });
+    dom.toggleAllVisBtn.addEventListener('click', () => {
+      const anyHidden = state.groups.some((g) => !g.visible);
+      state.groups.forEach((g) => g.visible = anyHidden);
+      MaskRenderer.rebuildFull(); renderGroupList();
+    });
+    dom.clearAllMasksBtn.addEventListener('click', async () => {
+      if (!state.hasImage) return;
+      if (!(await showConfirm('Clear All Masks', 'Reset all painted and segmented pixels to unlabelled?'))) return;
+      state.labels.fill(0);
+      pushHistory(); recomputeGroupCounts(); MaskRenderer.rebuildFull(); renderGroupList();
+    });
+
+    // Viewport Mouse / Wheel / Touch Events
+    dom.viewport.addEventListener('wheel', (e) => {
+      if (!state.hasImage) return;
+      e.preventDefault();
+      zoomAtPoint(e.deltaY < 0 ? 1.15 : 0.87, e.clientX, e.clientY);
+    }, { passive: false });
+
+    dom.viewport.addEventListener('pointerdown', (e) => {
+      if (!state.hasImage || e.target.closest('button') || e.target.closest('#splitDivider') || e.target.tagName === 'INPUT') return;
+      dom.viewport.setPointerCapture(e.pointerId);
+      state.isDragging = true;
+      state.dragStartX = e.clientX - state.panX;
+      state.dragStartY = e.clientY - state.panY;
+      const pt = screenToImage(e.clientX, e.clientY);
+      state.lastImgX = pt.x; state.lastImgY = pt.y;
+
+      if (state.tool === 'pan' || state.spaceDown || e.button === 1) {
+        dom.viewport.style.cursor = 'grabbing';
+      } else if (state.tool === 'brush') {
+        paintBrushStroke(pt.x, pt.y, pt.x, pt.y, state.activeGroupId);
+      } else if (state.tool === 'eraser') {
+        paintBrushStroke(pt.x, pt.y, pt.x, pt.y, 0);
+      } else if (state.tool === 'fill') {
+        SegmentationEngine.magicFill(pt.x, pt.y, state.activeGroupId);
+        state.isDragging = false;
+      }
+    });
+
+    dom.viewport.addEventListener('pointermove', (e) => {
+      if (!state.hasImage) return;
+      const pt = screenToImage(e.clientX, e.clientY);
+      if (pt.x >= 0 && pt.y >= 0 && pt.x < state.width && pt.y < state.height) {
+        dom.cursorCoordLabel.textContent = `X: ${pt.x}, Y: ${pt.y}`;
+        const grp = state.groups.find((g) => g.id === state.labels[pt.y * state.width + pt.x]);
+        dom.hoverGroupLabel.innerHTML = grp
+          ? `<span class="w-2 h-2 rounded-full" style="background:${grp.color}"></span><span>${grp.name}</span>`
+          : `<span class="w-2 h-2 rounded-full bg-slate-600"></span><span class="text-slate-400">Unlabelled</span>`;
+      } else {
+        dom.cursorCoordLabel.textContent = 'X: –, Y: –';
+      }
+
+      if ((state.tool === 'brush' || state.tool === 'eraser') && !state.spaceDown && !e.target.closest('button') && !e.target.closest('#splitDivider')) {
+        dom.brushCursor.style.display = 'block';
+        dom.brushCursor.style.left = `${e.clientX}px`;
+        dom.brushCursor.style.top = `${e.clientY}px`;
+      } else {
+        dom.brushCursor.style.display = 'none';
+      }
+
+      if (!state.isDragging) return;
+      if (state.tool === 'pan' || state.spaceDown || e.buttons === 4) {
+        state.panX = e.clientX - state.dragStartX;
+        state.panY = e.clientY - state.dragStartY;
+        MaskRenderer.applyTransform();
+      } else if (state.tool === 'brush') {
+        paintBrushStroke(state.lastImgX, state.lastImgY, pt.x, pt.y, state.activeGroupId);
+        state.lastImgX = pt.x; state.lastImgY = pt.y;
+      } else if (state.tool === 'eraser') {
+        paintBrushStroke(state.lastImgX, state.lastImgY, pt.x, pt.y, 0);
+        state.lastImgX = pt.x; state.lastImgY = pt.y;
+      }
+    });
+
+    dom.viewport.addEventListener('pointerup', () => {
+      if (state.isDragging && (state.tool === 'brush' || state.tool === 'eraser') && !state.spaceDown) {
+        pushHistory(); recomputeGroupCounts(); renderGroupList();
+      }
+      state.isDragging = false;
+      if (state.tool === 'pan' || state.spaceDown) dom.viewport.style.cursor = 'grab';
+    });
+    dom.viewport.addEventListener('pointerleave', () => { dom.brushCursor.style.display = 'none'; });
+
+    // Keyboard shortcuts
+    window.addEventListener('keydown', (e) => {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+      const k = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? dom.redoBtn.click() : dom.undoBtn.click(); return; }
+      if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); dom.redoBtn.click(); return; }
+      if (k === 'b') setTool('brush');
+      else if (k === 'e') setTool('eraser');
+      else if (k === 'g') setTool('fill');
+      else if (k === 'h') setTool('pan');
+      else if (k === 'm') { state.maskVisible = !state.maskVisible; MaskRenderer.updateOverlayVisibility(); }
+      else if (k === 'o' || e.key === '\\') startPeek();
+      else if (k === '[') syncBrushSize(state.brushSize - 4);
+      else if (k === ']') syncBrushSize(state.brushSize + 4);
+      else if (e.code === 'Space' && !state.spaceDown) { e.preventDefault(); state.spaceDown = true; dom.viewport.style.cursor = 'grab'; }
+    });
+    window.addEventListener('keyup', (e) => {
+      const k = e.key.toLowerCase();
+      if (k === 'o' || e.key === '\\') endPeek();
+      if (e.code === 'Space') { state.spaceDown = false; setTool(state.tool); }
+    });
+
+    window.addEventListener('resize', () => MaskRenderer.updateSplitClip());
+  </script>
+</body>
+</html>
